@@ -17,17 +17,22 @@ DS = {"exe": "x/maya-ds4", "args": ["--pack", "p"]}
 
 
 class Default(unittest.TestCase):
-    def test_only_glm_xs_gets_8192(self):
+    def test_glm_maya_tiers_get_16384(self):
+        # (the owner, 2026-12-07: Maya-XS and Maya-S run the card's SWE budget - a budget set closes thinking at its
+        # boundary, which is what bounds re-scanning wandering)
         self.assertEqual(Q.default_thinking_budget(GLM_S24), 32768)
         self.assertIsNone(Q.thinking_budget_for(GLM_S24))
-        for q in ("Maya-S-v2-IQ2_XXS", "Maya-M", "Maya-M-Derisked", "Maya-L", None):
+        for q in ("Maya-M", "Maya-M-Derisked", "Maya-L", None):
             c = {**GLM, "installer": {"quant": q}}
             self.assertEqual(Q.default_thinking_budget(c), 32768, q)
             self.assertIsNone(Q.thinking_budget_for(c), q)
-        self.assertEqual(Q.default_thinking_budget(GLM), 8192)
+        for q in ("Maya-XS-IQ1_S", "Maya-S-v2-IQ2_XXS"):
+            c = {**GLM, "installer": {"quant": q}}
+            self.assertEqual(Q.default_thinking_budget(c), 16384, q)
+        self.assertEqual(Q.default_thinking_budget(GLM), 16384)
         self.assertEqual(Q.default_thinking_budget(DS), 32768)
-        self.assertEqual(Q.thinking_budget_for(GLM), 8192)                       # none set
-        self.assertEqual(Q.thinking_budget_for({**GLM, "thinking_budget": 32768}), 8192)   # the old default
+        self.assertEqual(Q.thinking_budget_for(GLM), 16384)                      # none set
+        self.assertEqual(Q.thinking_budget_for({**GLM, "thinking_budget": 32768}), 16384)   # the old default
         self.assertIsNone(Q.thinking_budget_for(DS))                             # others untouched
         self.assertIsNone(Q.thinking_budget_for({**DS, "thinking_budget": 32768}))
 
@@ -42,7 +47,7 @@ class Default(unittest.TestCase):
             p = Path(d) / "maya-x.json"
             p.write_text(json.dumps({**GLM, **dict(zip(("sampling", "reasoning_effort"), Q.model_defaults(GLM)))}))
             self.assertTrue(M.own_defaults(p))
-            self.assertEqual(json.loads(p.read_text())["thinking_budget"], 8192)
+            self.assertEqual(json.loads(p.read_text())["thinking_budget"], 16384)
             self.assertFalse(M.own_defaults(p))
             cfg = json.loads(p.read_text())
             cfg["thinking_budget"] = 4096
@@ -91,9 +96,9 @@ class GlmMayaXS(unittest.TestCase):
     """The catalog entry of GLM-5.3-Flash Maya-XS and the defaults it brings."""
 
     def test_defaults(self):
-        self.assertEqual(Q.model_defaults(GLM)[0], {"temperature": 0.7, "top_p": 0.95, "min_p": 0.05})
+        self.assertEqual(Q.model_defaults(GLM)[0], {"temperature": 1.0, "top_p": 0.95, "min_p": 0.05})
         self.assertEqual(Q.model_defaults(GLM_S24)[0], {"temperature": 1.0, "top_p": 0.95})
-        self.assertEqual(Q.default_thinking_budget(GLM), 8192)
+        self.assertEqual(Q.default_thinking_budget(GLM), 16384)
 
     def test_entry(self):
         import maya
@@ -104,7 +109,7 @@ class GlmMayaXS(unittest.TestCase):
         self.assertEqual((m["kv"], m["context"]), ("int8", 131072))
         self.assertEqual(maya.recommended_context(("download", "Maya-S-v2-IQ2_XXS"), {"gpus": []}), maya.DEFAULT_CONTEXT)
         self.assertEqual(maya.glm_sampling(("download", "Maya-XS-IQ1_S"), "Maya-XS-IQ1_S"),
-                         {"temperature": 0.7, "top_p": 0.95, "min_p": 0.05})
+                         {"temperature": 1.0, "top_p": 0.95, "min_p": 0.05})
 
 
 if __name__ == "__main__":

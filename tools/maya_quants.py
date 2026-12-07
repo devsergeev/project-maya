@@ -90,10 +90,12 @@ MODEL_DEFAULTS = {
 GLM53 = "glm53"
 
 
-# A quant with its own sampling (the owner validated it on that quant, 2026-11-02): GLM-5.3-Flash Maya-XS - temperature
-# 0.7, top_p 0.95, min_p 0.05, no penalties.  Every other quant keeps its model's (MODEL_DEFAULTS).  Keyed by
+# A quant with its own sampling (validated on that quant): GLM-5.3-Flash Maya-XS - temperature 1.0, top_p 0.95,
+# min_p 0.05, no penalties (the owner, 2026-12-07: an A/B on u22 - the old 0.7 and a presence penalty 0.4 in the
+# running config let the thinking run 15-28k tokens without converging and wrote verbatim loops; 1.0 is the model
+# card's thinking value).  Every other quant keeps its model's (MODEL_DEFAULTS).  Keyed by
 # (model_key, tier): a GLM-5.3 (744B) quant of the same tier is ("glm53", ...), never GLM-5.3-Flash's.
-QUANT_SAMPLING = {("glm", "Maya-XS"): {"temperature": 0.7, "top_p": 0.95, "min_p": 0.05},
+QUANT_SAMPLING = {("glm", "Maya-XS"): {"temperature": 1.0, "top_p": 0.95, "min_p": 0.05},
                   # Qwen3.8-Flash-Next itself (unsloth's UD-IQ2_XS, by its installer "quant"): Qwen/Qwen3.8-Flash-Next's
                   # card, thinking mode - temperature 1.0, top_p 0.95, top_k 20, min_p 0
                   ("qwen", "Qwen3.8-Flash-Next-UD-IQ2_XS"): {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0}}
@@ -164,7 +166,11 @@ def is_ik2_mini(cfg: dict) -> bool:
 # end to end on maya-qwen4moe yet (serve/models.py CONTEXT_TESTED) - a larger default waits for the long-context runs.
 OLD_THINK_BUDGET = 32768
 GLM_THINK_BUDGET = 8192
-QUANT_THINK_BUDGET = {("glm", "Maya-XS"): GLM_THINK_BUDGET}
+# (the owner, 2026-12-07: the card's SWE budget - with a budget set every request closes thinking at its boundary,
+# which is the only thing that bounds re-scanning wandering; the presence penalty used to mask it badly)
+GLM_MAYA_THINK_BUDGET = 16384
+QUANT_THINK_BUDGET = {("glm", "Maya-XS"): GLM_MAYA_THINK_BUDGET,
+                      ("glm", "Maya-S"): GLM_MAYA_THINK_BUDGET}
 
 
 def tier_of(cfg: dict) -> str:

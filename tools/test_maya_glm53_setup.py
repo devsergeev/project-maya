@@ -126,7 +126,7 @@ class Setup(unittest.TestCase):
                          ("off", "49152"))                                      # (kept, as before)
         xs = self.write(self.flash, "Maya-XS-IQ1_S", ("download", "Maya-XS-IQ1_S"))
         self.assertEqual((xs["sampling"], xs["thinking_budget"]),
-                         ({"temperature": 0.7, "top_p": 0.95, "min_p": 0.05}, 8192))   # (Flash Maya-XS's own)
+                         ({"temperature": 1.0, "top_p": 0.95, "min_p": 0.05}, 16384))   # (Flash Maya-XS's own)
 
     def test_vision_settings_survive_a_setup_again(self):
         """A pinned encoder card ("gpu": <n>, serve/server.py) and its settings survive a setup again: the entry
