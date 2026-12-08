@@ -4,12 +4,14 @@
 Usage: python3 bench_decode.py [max_tokens] [runs]
 """
 import json
+import os
 import sys
 import time
 import urllib.request
 
-BASE = "http://127.0.0.1:8081"
-PROMPT_FILE = "/data/AI/project-maya/tests/bench-prompt.txt"
+BASE = os.environ.get("BENCH_BASE", "http://127.0.0.1:8081")
+MODEL = os.environ.get("BENCH_MODEL", "glm-5.3-flash-xs-2gpu")
+PROMPT_FILE = os.environ.get("BENCH_PROMPT", "/data/AI/project-maya/tests/bench-prompt.txt")
 
 
 def wait_ready(timeout=420):
@@ -31,7 +33,7 @@ def bench(max_tokens, runs):
     with open(PROMPT_FILE) as f:
         content = f.read()
     body = json.dumps({
-        "model": "glm-5.3-flash-xs-2gpu",
+        "model": MODEL,
         "messages": [{"role": "user", "content": content}],
         "max_tokens": max_tokens,
     }).encode()
