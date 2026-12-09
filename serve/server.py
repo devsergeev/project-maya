@@ -5067,6 +5067,21 @@ class Service:
         info = getattr(self.engine, "info", None)
         return isinstance(info, dict) and info.get("engine_kind") == "qwen4moe"
 
+    def _storm_params(self) -> dict | bool:
+        """The fragment-storm detector's parameters for this engine (ToolSafeGuard's `storms`): Qwen4's own ({}, the
+        defaults calibrated on it), GLM's long-window rule (glm-fast: its thinking leans on "hmm" even when it works
+        - bursts of 2-4 in healthy text, ~66 in a stormy stretch that still recovers - so the tight Qwen4 window
+        fires on it mid-work; its storm is one word at 90%+ of every 200-word window, sustained - the 09.12 "hmm"
+        one wrote 9000 tokens that way), and False for the rest: no other engine's behaviour changes."""
+        info = getattr(self.engine, "info", None)
+        kind = info.get("engine_kind") if isinstance(info, dict) else None
+        if kind == "qwen4moe":
+            return {}
+        if kind == "glm-fast":
+            return {"window": loop_guard.GLM_STORM_WORDS, "reps": loop_guard.GLM_STORM_REPS,
+                    "close_after": loop_guard.GLM_STORM_CLOSE}
+        return False
+
     def _block_suffixes(self, blocked, tools, kwargs):
         """{(name, args): (ToolRepeat, ids, thinks)}: for each blocked call (loop_guard.tool_blocked) the prompt that
         follows the model's completed tool-call block when the server answers it itself - its turn close, the tool
@@ -5583,7 +5598,7 @@ class Service:
                     for again in (False, True):
                         guard = loop_guard.ToolSafeGuard(self.think_end_id, parser.state == "reasoning",
                                                          piece=self._guard_piece(),
-                                                         storms=self._qwen4moe_guard()) \
+                                                         storms=self._storm_params()) \
                             if guard_on else None       # (serve/loop_guard.py; a fresh one for a run again; leaves tool calls alone)
                         guards[:] = [guard] if guard is not None else []
                         sliced, got = self._sliced(prompt, left, sampling, cancel, emb, hold, stat, guard), 0

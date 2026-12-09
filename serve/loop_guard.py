@@ -72,6 +72,12 @@ STORM_WORDS = 12        # the word tokens the fragment-storm detector looks back
 STORM_REPS = 4          # a 2+ letter word this many times among them, one of them in a row ...
 STORM_SPAN = 512        # ... storms this close together (tokens) ...
 STORM_CLOSE = 3         # ... this many of them close the thinking (the ones before get the penalty)
+GLM_STORM_WORDS = 200   # GLM's storm window (glm-fast): its thinking leans on "hmm" even when it works (bursts of
+                        # 2-4 inside productive text, up to ~66 in a row in a stormy stretch that still recovers -
+                        # 09.12), so the tight Qwen4 window fires on it mid-work; its storm, though, is unmistakable
+                        # on a long window: one word at 90%+ of every window, sustained for thousands of tokens
+GLM_STORM_REPS = 180    # one 2+ letter word this many of every GLM_STORM_WORDS word tokens, one of them in a row
+GLM_STORM_CLOSE = 2     # the 2nd storm within STORM_SPAN closes the thinking (the first gets only the penalty)
 _GLUED = "0123456789_"  # (a letter run touching one of these is an identifier's piece, not a word)
 _WORD_KEEP = 64         # the text kept between tokens: a letter run at a token's end and the char before it
 
@@ -345,15 +351,17 @@ _TAIL = 48              # the text kept to find a marker split across tokens
 
 class ToolSafeGuard(LoopGuard):
     """LoopGuard that leaves tool calls alone.  `piece(id)` is the id's text (a server Detokenizer's push): without
-    it this is the plain LoopGuard.  With `storms` (the Qwen4 engine) it also reads the thinking's words for
-    fragment storms (StormDetector): a storm gets the short repetition penalty, the STORM_CLOSE-th within
-    STORM_SPAN tokens closes the thinking."""
+    it this is the plain LoopGuard.  With `storms` it also reads the thinking's words for fragment storms
+    (StormDetector): a storm gets the short repetition penalty, the STORM_CLOSE-th within STORM_SPAN tokens closes
+    the thinking.  `storms` is True (the defaults, Qwen4's own), or a dict of StormDetector's window/reps/span/
+    close_after ({}: the same defaults; GLM's long-window rule - loop_guard's GLM_STORM_*), or False (no storm
+    detector)."""
 
     def __init__(self, think_end: int | None = None, in_think: bool = False, detector: LoopDetector | None = None,
-                 piece: Callable[[int], str] | None = None, storms: bool = False):
+                 piece: Callable[[int], str] | None = None, storms: bool | dict = False):
         super().__init__(think_end, in_think, detector)
         self.piece = piece
-        self.storm = StormDetector() if storms else None
+        self.storm = StormDetector(**storms) if isinstance(storms, dict) else (StormDetector() if storms else None)
         self.in_tool = False
         self.tool_penalised = False             # (the penalty went to this call's loop already)
         self.call_n = 0                         # the tokens written in the tool call now
