@@ -164,7 +164,7 @@ class StormParams(unittest.TestCase):
         self.assertEqual(self.params_for("qwen4moe"), {})
 
     def test_glm_gets_the_long_window(self):
-        self.assertEqual(self.params_for("glm-fast"), GLM)
+        self.assertEqual(self.params_for("glm-fast"), {**GLM, "echo": True})
 
     def test_nobody_else_gets_storms(self):
         self.assertFalse(self.params_for("ds41"))

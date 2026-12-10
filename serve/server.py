@@ -5072,14 +5072,16 @@ class Service:
         defaults calibrated on it), GLM's long-window rule (glm-fast: its thinking leans on "hmm" even when it works
         - bursts of 2-4 in healthy text, ~66 in a stormy stretch that still recovers - so the tight Qwen4 window
         fires on it mid-work; its storm is one word at 90%+ of every 200-word window, sustained - the 09.12 "hmm"
-        one wrote 9000 tokens that way), and False for the rest: no other engine's behaviour changes."""
+        one wrote 9000 tokens that way) and the near-copy echo rule (10.12: whole thinking budgets burned going
+        round in drifting Russian "Хм, подождите" sentences no exact period and no repeated word could name), and
+        False for the rest: no other engine's behaviour changes."""
         info = getattr(self.engine, "info", None)
         kind = info.get("engine_kind") if isinstance(info, dict) else None
         if kind == "qwen4moe":
             return {}
         if kind == "glm-fast":
             return {"window": loop_guard.GLM_STORM_WORDS, "reps": loop_guard.GLM_STORM_REPS,
-                    "close_after": loop_guard.GLM_STORM_CLOSE}
+                    "close_after": loop_guard.GLM_STORM_CLOSE, "echo": True}
         return False
 
     def _block_suffixes(self, blocked, tools, kwargs):

@@ -31,6 +31,13 @@ and runs it again (GLM-5.3 ran two commands in turn 25 times over opencode, unti
                      its loop, or with what it had already said, and the agent stopped there.  Such an answer - one
                      that says nothing new - goes on (KEEP_NOTE, answered, not thought about), at most KEEP_MAX times
                      in one answer; an answer with anything new in it ends the turn as always.
+    echo             ... and the thinking goes round in near-copies: sentence after sentence a slight variation of
+                     what was written one or two cycles ago ("Хм, подождите! Хм, может быть ..."), the copies drifting
+                     (a word slips out, another comes in), so no exact token-level period and no single repeated word
+                     names them (GLM-5.3 in Russian burned whole thinking budgets that way, 10.12).  EchoDetector
+                     fingerprints every counted sentence (its lowercased word bigrams) and an echo is when half the
+                     last eight counted sentences are near-copies of older ones; it counts like a storm: the first
+                     the penalty, the second within the span closes the thinking.
 
 Until a loop is seen nothing changes: the engine gets the same calls with the same sampling and writes the same
 tokens (the stream only holds back up to HOLD_MAX tokens of a tail that repeats while it does).  Legit repetition - a table's rows, an array
@@ -46,7 +53,7 @@ import functools
 import json
 import os
 import re
-from collections import Counter
+from collections import Counter, deque
 from typing import Callable, NamedTuple
 
 P_MIN = 8               # the shortest block: shorter loops (one token, "0, 0, 0") repeat a multiple of it in 8..15
@@ -81,7 +88,31 @@ GLM_STORM_CLOSE = 2     # the 2nd storm within STORM_SPAN closes the thinking (t
 _GLUED = "0123456789_"  # (a letter run touching one of these is an identifier's piece, not a word)
 _WORD_KEEP = 64         # the text kept between tokens: a letter run at a token's end and the char before it
 
+ECHO_WORDS = 2          # the word bigrams a counted sentence's fingerprint is made of
+ECHO_SIM = 0.7          # Jaccard similarity above which two sentences are the same one again (the copies drift: a
+                        # word slips out, another comes in - measured on the 10.12 GLM storms, Russian and English:
+                        # 0.7 keeps every one of them and none of the healthy thinkings)
+ECHO_GAP = 2            # a sentence is compared with ones this many counted sentences older only (a tight loop's
+                        # copies come from one or two back; a healthy anaphora is nearer, and does not count)
+ECHO_WINDOW = 8         # the density is measured over the last this many counted sentences
+ECHO_DENSITY = 0.5      # this share of them copies of older ones (at least 2 of them): an echo
+ECHO_MIN_WORDS = 6      # a shorter sentence is not counted ("Хм, нет." between the copies)
+ECHO_MAX_WORDS = 80     # a longer one is not either (a listing, a data dump)
+ECHO_SPAN = STORM_SPAN  # the echoes that close the thinking: this close together (the storm span)
+ECHO_CLOSE = 2          # the 2nd echo within the span closes it (the first gets only the penalty)
+ECHO_KEEP = 64          # the sentence fingerprints kept to compare against
+
 PENALTY, CLOSE_THINKING, STOP = "penalty", "close_thinking", "stop"
+
+
+# A word's letters in any script ("Хм" storms like "hmm"); CJK ideographs are letters too, but a CJK run is no
+# word (dense CJK text is one long run: no spaces, every run would wait in the tail and none would ever count).
+_WORD_RUN = re.compile(r"[^\W\d_]+")
+_CJK_RUN = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]")
+# A counted sentence ends at sentence punctuation (…, a run of .!? followed by a space or the text's end) or a
+# newline: the reasoning's paragraphs and its run-on sentences both part there.
+_SENTENCE_END = re.compile(r"[.!?…]+(?:(?=\s)|$)|\n+")
+_ECHO_BUF_MAX = 2000    # a sentence longer than this in chars is dropped uncounted (a listing with no full stops)
 
 
 class Loop(NamedTuple):
@@ -102,10 +133,14 @@ class Action(NamedTuple):
     where: str          # "thinking" or "answer"
     at: int             # the tokens written when it was seen (before the drop)
     storm: bool = False  # a fragment storm (StormDetector), not a block's exact periodicity
+    echo: bool = False   # a near-copy echo (EchoDetector), not a block's exact periodicity either
 
     def describe(self) -> str:
         what = {PENALTY: "repeats dropped, a short repetition penalty", CLOSE_THINKING: "thinking closed",
                 STOP: "answer ended"}[self.kind]
+        if self.echo:
+            return (f"an echo in the {self.where} at token {self.at:,}: {int(self.copies)} of the last "
+                    f"{self.period} sentences near-copies of older ones: {what}")
         if self.storm:
             return (f"a word storm {self.copies:.0f} times {self.period} tokens apart in the {self.where} at token "
                     f"{self.at:,}: {what}")
@@ -122,11 +157,20 @@ class Storm(NamedTuple):
     close: bool
 
 
+class Echo(NamedTuple):
+    """An echo: `dupes` of the last `window` counted sentences were near-copies of older ones, and whether it is the
+    one that closes the thinking."""
+    dupes: int
+    window: int
+    close: bool
+
+
 class StormDetector:
     """A thinking that comes apart into fragments: one short word written again and again in a tight window
     ("LetLetLet", "or or or", "the. the. the"), which has no exact period at the token level for LoopDetector to
-    see.  `feed` takes the tokens' text, token by token.  A word is a run of ASCII letters, 2 or more, free-standing:
-    CJK, punctuation and number runs are none, and neither is an identifier glued to digits or an underscore
+    see.  `feed` takes the tokens' text, token by token.  A word is a run of letters, 2 or more, free-standing, in
+    any script (GLM-5.3 thinks in Russian too, and "Хм, подождите" stormed the same as "hmm"): CJK, punctuation and
+    number runs are none, and neither is an identifier glued to digits or an underscore
     ("token0", "x_1") - dense technical text is not a storm.  The tokenizer cuts before a number (one code point of
     its own, SPEC.md 10), so "token0" reaches `feed` as " token" and "0": a letter run that touches a token's end is
     kept (with the char before it) until the next token's text says what follows, and `flush` reads the word a text
@@ -155,8 +199,8 @@ class StormDetector:
         if not self.tail:
             return None
         buf, started, self.tail = self.tail, self.tail_at, ""
-        m = re.search(r"[A-Za-z]+$", buf)
-        if m is None or (m.start() and buf[m.start() - 1] in _GLUED):
+        m = re.search(r"[^\W\d_]+$", buf)
+        if m is None or (m.start() and buf[m.start() - 1] in _GLUED) or _CJK_RUN.search(m.group()):
             return None
         return self._word(buf[m.start():], started)
 
@@ -168,8 +212,12 @@ class StormDetector:
         prev, prev_at = self.tail, self.tail_at
         buf = prev + (text or "")
         self.tail, self.tail_at, hit = "", at, None
-        for m in re.finditer(r"[A-Za-z]+", buf):
+        for m in _WORD_RUN.finditer(buf):
             s, e = m.span()
+            if _CJK_RUN.search(m.group()):
+                continue                        # (CJK is no word: its run neither counts nor waits)
+            if s and buf[s - 1] in _GLUED:
+                continue                        # (an identifier's piece: "token0", "x_1" - not a word)
             if s and buf[s - 1] in _GLUED:
                 continue                        # (an identifier's piece: "token0", "x_1" - not a word)
             started = prev_at if s < len(prev) else at
@@ -199,6 +247,91 @@ class StormDetector:
         hit = Storm(w, len(places), max(1, period), len(self.storms) >= self.close_after)
         self.clear()                            # (one storm, counted once: the window starts over)
         return hit
+
+
+class EchoDetector:
+    """A thinking that goes round in near-copies: sentence after sentence a slight variation of what was written one
+    or two cycles ago ("Хм, подождите! Хм, может быть в исходнике ..."), the copies drifting - a word slips out,
+    another comes in, a typo comes and goes - so no exact token-level period (LoopDetector) and no single repeated
+    word (StormDetector) names them (GLM-5.3 in Russian burned whole thinking budgets that way, 10.12: 40-170
+    "Хм, подождите" in one answer, nothing new after the first cycle).  `feed` takes the tokens' text as
+    StormDetector's does; at every sentence end (SENTENCE_END) a sentence of ECHO_MIN_WORDS..ECHO_MAX_WORDS words is
+    counted: its fingerprint is the set of its lowercased word bigrams (ECHO_WORDS), and it is a copy when that set
+    meets an older sentence's - at least ECHO_GAP counted sentences older: a healthy anaphora is nearer - at
+    Jaccard >= ECHO_SIM.  When ECHO_DENSITY of the last ECHO_WINDOW counted sentences are copies (at least 2 of
+    them), that is an echo: the density starts over, and the ECHO_CLOSE-th echo within ECHO_SPAN tokens closes the
+    thinking (the ones before it get only the penalty).  Longer runs between the sentence ends (a listing with no
+    full stops, more than _ECHO_BUF_MAX chars) are dropped uncounted, and so are sentences outside the word bounds.
+    `flush` counts the sentence the text ends in; `clear` starts the density over (after a fire or a loop's repeats
+    dropped: what follows counts on fresh).
+    """
+
+    def __init__(self, words: int = ECHO_WORDS, sim: float = ECHO_SIM, gap: int = ECHO_GAP,
+                 window: int = ECHO_WINDOW, density: float = ECHO_DENSITY, min_words: int = ECHO_MIN_WORDS,
+                 max_words: int = ECHO_MAX_WORDS, span: int = ECHO_SPAN, close_after: int = ECHO_CLOSE):
+        self.words, self.sim, self.gap, self.window = words, sim, gap, window
+        self.density, self.min_words, self.max_words = density, min_words, max_words
+        self.span, self.close_after = span, close_after
+        self.buf = ""                           # the text since the last sentence end
+        self.fp: list[frozenset[str]] = []      # the last counted sentences' fingerprints (ECHO_KEEP of them)
+        self.dupes: deque[bool] = deque(maxlen=window)   # ... whether each was a copy of an older one
+        self.echos: list[int] = []              # the tokens the echoes were seen at, within `span` of the last one
+        self.n = 0                              # the tokens fed (the clock, as StormDetector's)
+
+    def clear(self) -> None:
+        """Start the density over: what follows counts fresh (the fingerprints stay: they are the older sentences)."""
+        self.dupes.clear()
+
+    def flush(self) -> Echo | None:
+        """The text ends here (the thinking's end): what is left in the buffer is the last sentence."""
+        if not self.buf:
+            return None
+        buf, self.buf = self.buf, ""
+        return self._count(buf, self.n)
+
+    def feed(self, text: str, at: int | None = None) -> Echo | None:
+        """Take one token's text, written at token `at` (the clock's next by default): the echo it completes, or
+        None."""
+        at = self.n if at is None else at
+        self.n += 1
+        self.buf += text or ""
+        hit = None
+        while True:
+            m = _SENTENCE_END.search(self.buf)
+            if m is None:
+                break
+            piece, self.buf = self.buf[:m.start()], self.buf[m.end():]
+            found = self._count(piece, at)
+            hit = hit or found
+        if len(self.buf) > _ECHO_BUF_MAX:       # (no sentence end in sight: a listing, not a counted sentence)
+            self.buf = ""
+        return hit
+
+    def _count(self, sentence: str, at: int) -> Echo | None:
+        """Count one finished sentence: the echo its being a copy completes, or None."""
+        ws = [w.lower() for w in _WORD_RUN.findall(sentence) if not _CJK_RUN.search(w)]
+        if not self.min_words <= len(ws) <= self.max_words:
+            return None                         # (a tick between the copies, or a listing: not counted)
+        fp = frozenset(" ".join(ws[i:i + self.words]) for i in range(len(ws) - self.words + 1))
+        dupe = any(self._sim(fp, old) >= self.sim for old in self.fp[:-self.gap] if old)
+        self.fp.append(fp)
+        del self.fp[:-ECHO_KEEP]
+        self.dupes.append(dupe)
+        need = max(2, round(self.density * self.window))
+        if len(self.dupes) < self.window or sum(self.dupes) < need:
+            return None
+        dupes = sum(self.dupes)
+        self.clear()                            # (one echo, counted once: the density starts over)
+        self.echos = [x for x in self.echos if x >= at - self.span]
+        self.echos.append(at)
+        return Echo(dupes, self.window, len(self.echos) >= self.close_after)
+
+    @staticmethod
+    def _sim(a: frozenset[str], b: frozenset[str]) -> float:
+        """Two fingerprints' Jaccard similarity (their shared bigrams over all their bigrams)."""
+        if not a or not b:
+            return 0.0
+        return len(a & b) / (len(a) + len(b) - len(a & b))
 
 
 class LoopDetector:
@@ -355,13 +488,18 @@ class ToolSafeGuard(LoopGuard):
     (StormDetector): a storm gets the short repetition penalty, the STORM_CLOSE-th within STORM_SPAN tokens closes
     the thinking.  `storms` is True (the defaults, Qwen4's own), or a dict of StormDetector's window/reps/span/
     close_after ({}: the same defaults; GLM's long-window rule - loop_guard's GLM_STORM_*), or False (no storm
-    detector)."""
+    detector).  The dict may carry "echo": True (or a dict of EchoDetector's overrides), which reads the thinking's
+    sentences for near-copy echoes (EchoDetector) besides - GLM's, whose Russian deliberation loops neither an
+    exact period nor a repeated word can name."""
 
     def __init__(self, think_end: int | None = None, in_think: bool = False, detector: LoopDetector | None = None,
                  piece: Callable[[int], str] | None = None, storms: bool | dict = False):
         super().__init__(think_end, in_think, detector)
         self.piece = piece
-        self.storm = StormDetector(**storms) if isinstance(storms, dict) else (StormDetector() if storms else None)
+        storm_kw = {k: v for k, v in storms.items() if k != "echo"} if isinstance(storms, dict) else storms
+        self.storm = StormDetector(**storm_kw) if isinstance(storms, dict) else (StormDetector() if storms else None)
+        echo = storms.get("echo") if isinstance(storms, dict) else None
+        self.echo = (EchoDetector(**echo) if isinstance(echo, dict) else EchoDetector()) if echo else None
         self.in_tool = False
         self.tool_penalised = False             # (the penalty went to this call's loop already)
         self.call_n = 0                         # the tokens written in the tool call now
@@ -392,12 +530,20 @@ class ToolSafeGuard(LoopGuard):
         self.call_n += self.in_tool
         thinking = self.in_think                 # (before push: its think_end token ends it first)
         act = super().push(t, written)
-        if act is None and self.storm is not None and thinking and not inside:
+        if act is None and (self.storm is not None or self.echo is not None) and thinking and not inside:
             # (the thinking's words, for a fragment storm: the token's pieces, and at its end the word it ends in)
-            hit = self.storm.flush() if t == self.think_end else self.storm.feed(text)
+            hit = None
+            if self.storm is not None:
+                hit = self.storm.flush() if t == self.think_end else self.storm.feed(text)
             if hit is not None:                  # a fragment storm: no exact period the detector above could see
                 act = Action(CLOSE_THINKING if hit.close else PENALTY, hit.period, float(hit.times), 0, "thinking",
                              written if written is not None else 0, storm=True)
+            elif self.echo is not None:          # a near-copy echo: neither an exact period nor one repeated word
+                found = self.echo.flush() if t == self.think_end else self.echo.feed(text)
+                if found is not None:
+                    act = Action(CLOSE_THINKING if found.close else PENALTY, found.window, float(found.dupes), 0,
+                                 "thinking", written if written is not None else 0, echo=True)
+            if act is not None:
                 self.events.append(act)
         if act is None or (not inside and self.since_tool >= act.drop):
             return act                          # (no loop, or one wholly outside the tool calls: as ever)
@@ -414,6 +560,8 @@ class ToolSafeGuard(LoopGuard):
         self.since_tool = max(0, self.since_tool - act.drop)
         if self.storm is not None:
             self.storm.clear()                  # (the same word again counts from here; its storm count stays)
+        if self.echo is not None:
+            self.echo.clear()                   # (the density starts over; its echo count stays)
         super().resume(kept, act)
 
 
